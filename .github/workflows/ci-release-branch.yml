@@ -1,0 +1,44 @@
+# CI for release branches (DEMO). Required checks in the release/* ruleset:
+#   guards, ci / lint, ci / unit-tests, ci / data-contracts,
+#   ci / bundle-validate (edh-stage), ci / bundle-validate (edh-prod)
+name: ci-release-branch
+
+on:
+  pull_request:
+    branches: ["release/**"]
+  push:
+    branches: ["release/**"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-release-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  guards:
+    name: guards
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4          # TODO: pin to commit SHA
+        with:
+          fetch-depth: 0                   # needs history and tags
+      - name: PR title starts with a ticket ID
+        if: github.event_name == 'pull_request'
+        env:
+          TITLE: ${{ github.event.pull_request.title }}
+        run: python3 .github/scripts/release_tool.py check-title "$TITLE"
+      - name: Release branch contains the last Production tag
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.sha }}
+        run: python3 .github/scripts/release_tool.py check-base "$BASE_SHA"
+
+  ci:
+    needs: guards
+    uses: ./.github/workflows/ci-checks.yml
+    with:
+      bundle_targets: '["edh-stage","edh-prod"]'   # one release branch serves both
+      require_credentials: true
+    secrets: inherit

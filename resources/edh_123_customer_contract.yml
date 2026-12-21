@@ -1,0 +1,14 @@
+# EDH-123: customer contract. Removing this file (by reverting the feature) makes
+# `databricks bundle deploy` delete this job from the workspace.
+resources:
+  jobs:
+    edh_123_customer_contract:
+      name: edh-123-customer-contract-${bundle.target}
+      tags:
+        feature: EDH-123
+      tasks:
+        - task_key: build
+          existing_cluster_id: ${var.shared_cluster_id}
+          spark_python_task:
+            python_file: ../src/features/edh_123_customer_contract/main.py
+            parameters: ["${bundle.target}"]

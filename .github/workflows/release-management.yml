@@ -1,0 +1,139 @@
+# Release management (DEMO). Run by release managers from the Actions tab or gh CLI:
+#   gh workflow run release-management.yml -f action=cut-release -f version=2026.12.1
+#   gh workflow run release-management.yml -f action=tag-rc      -f version=2026.12.1
+#   gh workflow run release-management.yml -f action=promote     -f version=2026.12.1 -f rc=v2026.12.1-rc.2
+#
+# Tags and branches are pushed with a GitHub App token: pushes made with GITHUB_TOKEN
+# do not start new workflow runs, so cd-deployment.yml would never trigger.
+name: release-management
+
+on:
+  workflow_dispatch:
+    inputs:
+      action:
+        type: choice
+        options: [cut-release, tag-rc, promote]
+        required: true
+      version:
+        description: "Release version, e.g. 2026.12.1"
+        required: true
+      rc:
+        description: "promote only – rc tag to promote, e.g. v2026.12.1-rc.2"
+        required: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-management
+  cancel-in-progress: false
+
+env:
+  VERSION: ${{ inputs.version }}
+
+jobs:
+  cut-release:
+    if: inputs.action == 'cut-release'
+    runs-on: ubuntu-latest
+    steps:
+      - id: app
+        uses: actions/create-github-app-token@v1   # TODO: pin to commit SHA
+        with:
+          app-id: ${{ vars.RELEASE_APP_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+      - uses: actions/checkout@v4                  # TODO: pin to commit SHA
+        with:
+          fetch-depth: 0
+          token: ${{ steps.app.outputs.token }}
+      - name: Create release branch from the last Production tag
+        run: |
+          python3 .github/scripts/release_tool.py check-version "$VERSION"
+          if git ls-remote --exit-code --heads origin "release/$VERSION" >/dev/null; then
+            echo "::error::release/$VERSION already exists"; exit 1
+          fi
+          BASE="$(python3 .github/scripts/release_tool.py last-prod-tag)"
+          git switch -c "release/$VERSION" "${BASE:-origin/main}"
+          git push origin "release/$VERSION"
+          echo "### release/$VERSION created from ${BASE:-main}" >> "$GITHUB_STEP_SUMMARY"
+          echo "Squash-merge the selected feature PRs into it, then run action=tag-rc." >> "$GITHUB_STEP_SUMMARY"
+
+  tag-rc:
+    if: inputs.action == 'tag-rc'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      checks: read
+    steps:
+      - id: app
+        uses: actions/create-github-app-token@v1   # TODO: pin to commit SHA
+        with:
+          app-id: ${{ vars.RELEASE_APP_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+      - uses: actions/checkout@v4                  # TODO: pin to commit SHA
+        with:
+          ref: release/${{ inputs.version }}
+          fetch-depth: 0
+          token: ${{ steps.app.outputs.token }}
+      - name: Verify CI on the release branch head
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REQUIRED_CHECKS: ${{ vars.REQUIRED_CHECKS }}
+        run: .github/scripts/verify_release_gates.sh rc-candidate "$(git rev-parse HEAD)"
+      - name: Create rc tag (deploys to edh-stage)
+        run: |
+          RC="$(python3 .github/scripts/release_tool.py next-rc "$VERSION")"
+          git config user.name "release-bot"
+          git config user.email "release-bot@users.noreply.github.com"
+          git tag -a "$RC" -m "Release candidate $RC"
+          git push origin "$RC"
+          echo "### $RC created on $(git rev-parse --short HEAD) – deploying to edh-stage" >> "$GITHUB_STEP_SUMMARY"
+
+  promote:
+    if: inputs.action == 'promote'
+    runs-on: ubuntu-latest
+    # UAT sign-off: required reviewers on this environment are the UAT owners (decision D1).
+    environment: uat-signoff
+    permissions:
+      contents: read
+      checks: read
+      deployments: read
+      statuses: write
+    steps:
+      - id: app
+        uses: actions/create-github-app-token@v1   # TODO: pin to commit SHA
+        with:
+          app-id: ${{ vars.RELEASE_APP_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+      - uses: actions/checkout@v4                  # TODO: pin to commit SHA
+        with:
+          fetch-depth: 0
+          token: ${{ steps.app.outputs.token }}
+      - name: Check the rc belongs to this version and passed Stage
+        env:
+          RC: ${{ inputs.rc }}
+          GH_TOKEN: ${{ github.token }}
+          REQUIRED_CHECKS: ${{ vars.REQUIRED_CHECKS }}
+        run: |
+          [[ "$RC" == "v$VERSION-rc."* ]] || { echo "::error::$RC is not an rc of $VERSION"; exit 1; }
+          python3 .github/scripts/release_tool.py check-version "$VERSION"
+          .github/scripts/verify_release_gates.sh promote "$RC"
+      - name: Record UAT approval on the commit
+        env:
+          RC: ${{ inputs.rc }}
+          GH_TOKEN: ${{ github.token }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          SHA="$(git rev-list -n 1 "refs/tags/$RC")"
+          gh api -X POST "repos/$GITHUB_REPOSITORY/statuses/$SHA" \
+            -f state=success -f context=uat/approved \
+            -f description="UAT approved for $RC (uat-signoff environment)" -f target_url="$RUN_URL"
+      - name: Create release tag on the same commit (deploys to edh-prod after approval)
+        env:
+          RC: ${{ inputs.rc }}
+        run: |
+          SHA="$(git rev-list -n 1 "refs/tags/$RC")"
+          git config user.name "release-bot"
+          git config user.email "release-bot@users.noreply.github.com"
+          git tag -a "v$VERSION" "$SHA" -m "Release v$VERSION (promoted from $RC)"
+          git push origin "v$VERSION"
+          echo "### v$VERSION created on ${SHA:0:12} (from $RC) – waiting for edh-prod approval" >> "$GITHUB_STEP_SUMMARY"

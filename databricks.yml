@@ -1,0 +1,22 @@
+# DEMO bundle. Merge the structure into your existing databricks.yml; do not replace it.
+bundle:
+  name: edh-demo
+
+include:
+  - resources/*.yml   # one resource file per feature, so a revert removes exactly that feature
+
+variables:
+  shared_cluster_id:
+    description: Existing shared cluster for demo jobs
+    default: ""
+  google_service_account:
+    description: GCP service account, set via BUNDLE_VAR_google_service_account
+    default: ""
+
+targets:
+  edh-test:
+    mode: production
+  edh-stage:
+    mode: production
+  edh-prod:
+    mode: production

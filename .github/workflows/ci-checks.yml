@@ -1,0 +1,86 @@
+# Shared CI checks, called by ci-release-branch.yml (DEMO).
+# Pin every third-party action to a full commit SHA before use.
+name: ci-checks
+
+on:
+  workflow_call:
+    inputs:
+      bundle_targets:
+        description: 'JSON array of bundle targets, e.g. ["edh-stage","edh-prod"]'
+        type: string
+        required: true
+      require_credentials:
+        description: Fail (instead of skip) when Databricks credentials are missing
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    name: lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4          # TODO: pin to commit SHA
+      - uses: actions/setup-python@v5      # TODO: pin to commit SHA
+        with:
+          python-version: "3.11"
+      - run: pip install yamllint ruff
+      - run: yamllint -d relaxed .github/ resources/ databricks.yml
+      - run: ruff check src/ tests/ .github/scripts/
+
+  unit-tests:
+    name: unit-tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4          # TODO: pin to commit SHA
+        with:
+          fetch-depth: 0                   # release_tool tests use git history
+      - uses: actions/setup-python@v5      # TODO: pin to commit SHA
+        with:
+          python-version: "3.11"
+      - run: python -m unittest discover -s tests -t . -v
+
+  data-contracts:
+    name: data-contracts
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4          # TODO: pin to commit SHA
+      - run: python3 .github/scripts/check_contracts.py src/data_contracts
+
+  bundle-validate:
+    name: bundle-validate (${{ matrix.target }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        target: ${{ fromJSON(inputs.bundle_targets) }}
+    # Validation-only environments: no reviewers, read-only service principal.
+    environment: ci-validate-${{ matrix.target }}
+    env:
+      DATABRICKS_HOST: ${{ secrets.DATABRICKS_HOST }}
+      DATABRICKS_CLIENT_ID: ${{ secrets.DATABRICKS_CLIENT_ID }}
+      DATABRICKS_CLIENT_SECRET: ${{ secrets.DATABRICKS_CLIENT_SECRET }}
+    steps:
+      - uses: actions/checkout@v4          # TODO: pin to commit SHA
+      - name: Check credentials
+        id: creds
+        env:
+          REQUIRE: ${{ inputs.require_credentials }}
+        run: |
+          if [ -n "$DATABRICKS_HOST" ] && [ -n "$DATABRICKS_CLIENT_ID" ]; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          elif [ "$REQUIRE" = "true" ]; then
+            echo "::error::Databricks credentials missing – release checks never pass silently"; exit 1
+          else
+            echo "::warning::Credentials missing – bundle validate skipped"
+            echo "present=false" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: databricks/setup-cli@main    # TODO: pin to a release commit SHA
+        if: steps.creds.outputs.present == 'true'
+      - name: databricks bundle validate
+        if: steps.creds.outputs.present == 'true'
+        env:
+          TARGET: ${{ matrix.target }}
+        run: databricks bundle validate -t "$TARGET"

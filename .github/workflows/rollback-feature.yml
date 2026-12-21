@@ -1,0 +1,63 @@
+# Feature rollback (DEMO): remove one feature from the live release as a reviewed PR.
+#   gh workflow run rollback-feature.yml -f release_tag=v2026.12.1 -f ticket=EDH-131 -f next_version=2026.12.2
+# Then: squash-merge the PR, run release-management tag-rc and promote for next_version.
+name: rollback-feature
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Live Production tag, e.g. v2026.12.1"
+        required: true
+      ticket:
+        description: "Feature ticket to remove, e.g. EDH-131"
+        required: true
+      next_version:
+        description: "Patch release version, e.g. 2026.12.2"
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-management
+  cancel-in-progress: false
+
+jobs:
+  prepare-revert:
+    runs-on: ubuntu-latest
+    steps:
+      - id: app
+        uses: actions/create-github-app-token@v1   # TODO: pin to commit SHA
+        with:
+          app-id: ${{ vars.RELEASE_APP_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+      - uses: actions/checkout@v4                  # TODO: pin to commit SHA
+        with:
+          fetch-depth: 0
+          token: ${{ steps.app.outputs.token }}    # App token, so the PR triggers CI
+      - name: Revert the feature on a hotfix branch
+        env:
+          TAG: ${{ inputs.release_tag }}
+          TICKET: ${{ inputs.ticket }}
+          NEXT: ${{ inputs.next_version }}
+          OUT_DIR: ${{ runner.temp }}
+          PUSH: "true"
+        run: |
+          LIVE="$(python3 .github/scripts/release_tool.py last-prod-tag)"
+          if [ "$TAG" != "$LIVE" ]; then
+            echo "::warning::$TAG is not the latest Production tag ($LIVE). The release guard will reject the branch unless $TAG is live."
+          fi
+          git config user.name "release-bot"
+          git config user.email "release-bot@users.noreply.github.com"
+          .github/scripts/prepare_feature_revert.sh "$TAG" "$TICKET" "$NEXT"
+      - name: Open the rollback PR
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          TICKET: ${{ inputs.ticket }}
+          NEXT: ${{ inputs.next_version }}
+          OUT_DIR: ${{ runner.temp }}
+        run: |
+          gh pr create --base "release/$NEXT" --head "hotfix/revert-${TICKET}-${NEXT}" \
+            --title "$(cat "$OUT_DIR/pr_title.txt")" --body-file "$OUT_DIR/pr_body.md"
+          echo "### Rollback PR opened for $TICKET into release/$NEXT" >> "$GITHUB_STEP_SUMMARY"

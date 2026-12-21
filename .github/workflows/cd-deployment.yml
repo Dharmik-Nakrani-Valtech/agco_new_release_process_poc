@@ -1,0 +1,102 @@
+# Deployment routing (DEMO) – replaces the branch-based "Deploy to Databricks" workflow.
+#   push to test              -> edh-test   (unchanged behaviour)
+#   push tag vYYYY.M.N-rc.K   -> edh-stage  (CI gate)
+#   push tag vYYYY.M.N        -> edh-prod   (release gates + edh-prod approval)
+#   workflow_dispatch on a release tag -> redeploy that tag to edh-prod (release rollback):
+#     gh workflow run cd-deployment.yml --ref v2026.11.3
+# Push to stage or main no longer deploys anything.
+name: cd-deployment
+
+on:
+  push:
+    branches: [test]
+    tags: ["v*.*.*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  route:
+    runs-on: ubuntu-latest
+    outputs:
+      kind: ${{ steps.r.outputs.kind }}
+      environment: ${{ steps.r.outputs.environment }}
+      tag: ${{ steps.r.outputs.tag }}
+      sha: ${{ steps.r.outputs.sha }}
+    steps:
+      - uses: actions/checkout@v4          # TODO: pin to commit SHA
+        with:
+          fetch-depth: 0
+      - id: r
+        run: |
+          python3 .github/scripts/release_tool.py classify "$GITHUB_REF" "$GITHUB_EVENT_NAME" | tee -a "$GITHUB_OUTPUT"
+          # Resolve annotated tags to their commit explicitly.
+          echo "sha=$(git rev-parse HEAD^{commit})" | tee -a "$GITHUB_OUTPUT"
+
+  gates:
+    needs: route
+    if: needs.route.outputs.kind != 'test'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      checks: read
+      deployments: read
+      statuses: read
+    steps:
+      - uses: actions/checkout@v4          # TODO: pin to commit SHA
+        with:
+          fetch-depth: 0
+      - name: Verify release gates
+        env:
+          GH_TOKEN: ${{ github.token }}
+          KIND: ${{ needs.route.outputs.kind }}
+          TAG: ${{ needs.route.outputs.tag }}
+          REQUIRED_CHECKS: ${{ vars.REQUIRED_CHECKS }}
+          UAT_STATUS_CREATOR: ${{ vars.UAT_STATUS_CREATOR }}
+        run: .github/scripts/verify_release_gates.sh "$KIND" "$TAG"
+
+  deploy:
+    needs: [route, gates]
+    # Deploy only if routing succeeded and the gates passed – or were skipped for test pushes.
+    if: >-
+      always() && needs.route.result == 'success' &&
+      (needs.gates.result == 'success' ||
+       (needs.gates.result == 'skipped' && needs.route.outputs.kind == 'test'))
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/reusable-databricks-deploy.yml
+    with:
+      environment: ${{ needs.route.outputs.environment }}
+      sha: ${{ needs.route.outputs.sha }}
+    secrets: inherit
+
+  record:
+    needs: [route, deploy]
+    if: always() && needs.route.outputs.kind != 'test' && needs.deploy.result != 'skipped'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4          # TODO: pin to commit SHA
+        with:
+          fetch-depth: 0
+      - name: Generate manifest and attach it to the GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          KIND: ${{ needs.route.outputs.kind }}
+          TAG: ${{ needs.route.outputs.tag }}
+          ENVIRONMENT: ${{ needs.route.outputs.environment }}
+          STATUS: ${{ needs.deploy.result }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          FILE="manifest-${TAG}-${KIND}-${GITHUB_RUN_ID}.json"
+          python3 .github/scripts/release_tool.py manifest --tag "$TAG" --out "$FILE" \
+            --deployment-environment "$ENVIRONMENT" --deployment-status "$STATUS" --run-url "$RUN_URL"
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            FLAGS=""; [ "$KIND" = "rc" ] && FLAGS="--prerelease"
+            gh release create "$TAG" --verify-tag --title "$TAG" --notes "Manifest attached." $FLAGS
+          fi
+          gh release upload "$TAG" "$FILE" --clobber
+          echo "### $KIND $TAG → $ENVIRONMENT: $STATUS" >> "$GITHUB_STEP_SUMMARY"

@@ -1,0 +1,9 @@
+{
+  "name": "customer_contract",
+  "version": "1.0.0",
+  "columns": [
+    {"name": "customer_id", "type": "string"},
+    {"name": "contract_start", "type": "date"},
+    {"name": "is_active", "type": "boolean"}
+  ]
+}

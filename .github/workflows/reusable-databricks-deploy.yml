@@ -1,0 +1,99 @@
+# One deployment implementation for every environment (DEMO).
+# Runs the three existing scripts with the same variables as the current workflow.
+name: reusable-databricks-deploy
+
+on:
+  workflow_call:
+    inputs:
+      environment:
+        description: edh-test | edh-stage | edh-prod
+        type: string
+        required: true
+      sha:
+        description: Exact commit to deploy
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    name: deploy (${{ inputs.environment }})
+    runs-on: ubuntu-latest
+    # Environment protection applies here: edh-prod requires named reviewers and only
+    # allows refs matching v*.*.* (configure in repository settings).
+    environment: ${{ inputs.environment }}
+    concurrency:
+      group: deploy-${{ inputs.environment }}
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write          # used once OIDC replaces the client secret (decision D6)
+    env:
+      DATABRICKS_HOST: ${{ secrets.DATABRICKS_HOST }}
+      DATABRICKS_CLIENT_ID: ${{ secrets.DATABRICKS_CLIENT_ID }}
+      # Current authentication (as in the existing workflow). For OIDC, remove the secret
+      # and set DATABRICKS_AUTH_TYPE: github-oidc after verifying federation on your workspace.
+      DATABRICKS_CLIENT_SECRET: ${{ secrets.DATABRICKS_CLIENT_SECRET }}
+    steps:
+      - uses: actions/checkout@v4          # TODO: pin to commit SHA
+        with:
+          ref: ${{ inputs.sha }}
+
+      - name: Verify the exact commit is checked out
+        env:
+          EXPECTED: ${{ inputs.sha }}
+        run: |
+          ACTUAL="$(git rev-parse HEAD)"
+          [ "$ACTUAL" = "$EXPECTED" ] || { echo "::error::Checked out $ACTUAL, expected $EXPECTED"; exit 1; }
+
+      - uses: databricks/setup-cli@main    # TODO: pin to a release commit SHA
+
+      - name: Resolve environment settings (same values as the current workflow)
+        id: cfg
+        env:
+          ENV_NAME: ${{ inputs.environment }}
+        run: |
+          case "$ENV_NAME" in
+            edh-test)  echo "project=edh-demo"    >> "$GITHUB_OUTPUT"; echo "job=dh-meta-data-pipeline-main-test"    >> "$GITHUB_OUTPUT" ;;
+            edh-stage) echo "project=edh-staging" >> "$GITHUB_OUTPUT"; echo "job=dh-meta-data-pipeline-main-staging" >> "$GITHUB_OUTPUT" ;;
+            edh-prod)  echo "project=edh-prod"    >> "$GITHUB_OUTPUT"; echo "job=dh-meta-data-pipeline-main-prod"    >> "$GITHUB_OUTPUT" ;;
+            *) echo "::error::Unknown environment $ENV_NAME"; exit 1 ;;
+          esac
+
+      - name: Bundle validate
+        env:
+          TARGET: ${{ inputs.environment }}
+          BUNDLE_VAR_google_service_account: ${{ vars.GOOGLE_SERVICE_ACCOUNT }}
+        run: databricks bundle validate -t "$TARGET"
+
+      - name: Create SQL Warehouse
+        env:
+          ENVIRONMENT: ${{ inputs.environment }}
+          PROJECT_NAME: ${{ steps.cfg.outputs.project }}
+        run: |
+          chmod +x .github/workflows/scripts/create_sql_warehouse.sh
+          ./.github/workflows/scripts/create_sql_warehouse.sh
+
+      - name: Deploy Bundle
+        env:
+          DATABRICKS_ACCOUNT_ID: ${{ secrets.DATABRICKS_ACCOUNT_ID }}
+          BUNDLE_VAR_google_service_account: ${{ vars.GOOGLE_SERVICE_ACCOUNT }}
+          TARGET: ${{ inputs.environment }}
+        run: |
+          chmod +x .github/workflows/scripts/deploy_bundle.sh
+          ./.github/workflows/scripts/deploy_bundle.sh
+
+      - name: Trigger Metadata Job
+        env:
+          JOB_NAME: ${{ steps.cfg.outputs.job }}
+        run: |
+          chmod +x .github/workflows/scripts/trigger_metadata_job.sh
+          ./.github/workflows/scripts/trigger_metadata_job.sh
+
+      - name: Summary
+        env:
+          ENV_NAME: ${{ inputs.environment }}
+          SHA: ${{ inputs.sha }}
+        run: echo "### Deployed ${SHA:0:12} to $ENV_NAME" >> "$GITHUB_STEP_SUMMARY"
