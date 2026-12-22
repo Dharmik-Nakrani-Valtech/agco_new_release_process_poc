@@ -1,0 +1,70 @@
+
+[1;34m== 1. Current Production is v2026.11.3. Cut release/2026.12.1 from it[0m
+OK: contains last Production tag v2026.11.3
+
+[1;34m== 2. Three features are developed (two commits each) and squash-merged: one commit per feature[0m
+  1b3ad17 EDH-140: churn score (#420)
+  293930b EDH-131: sales summary (#418)
+  20c2c25 EDH-123: customer contract (#412)
+
+[1;34m== 3. Tag the first release candidate -> edh-stage[0m
+  v2026.12.1-rc.1
+  kind=rc
+  tag=v2026.12.1-rc.1
+  environment=edh-stage
+
+[1;34m== 4. UAT rejects EDH-140: revert its single commit and tag the next rc[0m
+  v2026.12.1-rc.2
+  tag v2026.12.1-rc.2  commit 3a297a8dcd  base v2026.11.3  rc ['v2026.12.1-rc.2']
+  new features: EDH-123, EDH-131
+  reverted: EDH-140
+
+[1;34m== 5. UAT approves v2026.12.1-rc.2: release tag v2026.12.1 on the SAME commit -> edh-prod[0m
+  rc commit      3a297a8dcd952fbaf45ade849888c43cb8e4a762
+  release commit 3a297a8dcd952fbaf45ade849888c43cb8e4a762
+  kind=release
+  tag=v2026.12.1
+  environment=edh-prod
+  tag v2026.12.1  commit 3a297a8dcd  base v2026.11.3  rc ['v2026.12.1-rc.2']
+  new features: EDH-123, EDH-131
+  reverted: EDH-140
+
+[1;34m== 6. Incident: EDH-131 misbehaves in Production. Feature rollback (rollback-feature.yml logic)[0m
+Switched to a new branch 'release/2026.12.2'
+Switched to a new branch 'hotfix/revert-EDH-131-2026.12.2'
+  version v2026.12.2 is valid and unused
+  Commits to revert for EDH-131 (newest first): 293930b7871e1e10021e888263762e454790296e
+  [hotfix/revert-EDH-131-2026.12.2 71fd534] Revert "EDH-131: sales summary (#418)"
+   Date: Tue Dec 22 11:08:52 2026 +0530
+   2 files changed, 5 deletions(-)
+   delete mode 100644 resources/edh_131_sales_summary.yml
+   delete mode 100644 src/features/edh_131_sales_summary/main.py
+  Prepared hotfix/revert-EDH-131-2026.12.2 -> release/2026.12.2
+  PR title: Revert "EDH-131: sales summary (#418)"
+  v2026.12.2-rc.1 -> UAT -> v2026.12.2
+  tag v2026.12.2  commit ae950f79f8  base v2026.12.1  rc ['v2026.12.2-rc.1']
+  new features: -
+  reverted: EDH-131
+  Files removed by the rollback:
+    D	resources/edh_131_sales_summary.yml
+    D	src/features/edh_131_sales_summary/main.py
+
+[1;34m== 7. Release rollback option: redeploy a previous tag (workflow_dispatch on the tag)[0m
+  kind=redeploy
+  tag=v2026.12.1
+  environment=edh-prod
+  Redeploying v2026.12.1 would bring back EDH-131 exactly as it was approved.
+
+[1;34m== 8. Re-adding EDH-131 later: revert the revert in the next release[0m
+  tag v2026.12.3  commit a50981b29e  base v2026.12.2  rc []
+  new features: -
+  reverted: -
+  restored: EDH-131
+
+[1;34m== 9. Guards reject bad input[0m
+  rejected as expected: check-version 2026.12.1
+  rejected as expected: check-title add-stuff
+  rejected as expected: find-feature --tag v2026.12.2 --ticket EDH-131
+  rejected as expected: legacy tag RS10122026
+
+[1;34m== Done[0m

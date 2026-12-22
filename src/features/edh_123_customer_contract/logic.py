@@ -1,4 +1,6 @@
 """EDH-123 business logic, kept free of Spark so it can be unit-tested."""
+from __future__ import annotations
+
 import datetime as dt
 
 

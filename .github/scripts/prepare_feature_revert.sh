@@ -22,7 +22,11 @@ TOOL="python3 $(dirname "$0")/release_tool.py"
 git rev-parse -q --verify "refs/tags/$TAG^{commit}" >/dev/null || { echo "::error::Tag $TAG not found"; exit 1; }
 $TOOL check-version "$NEXT"
 
-mapfile -t SHAS < <($TOOL find-feature --tag "$TAG" --ticket "$TICKET")
+# Portable for macOS bash 3.2 (no mapfile). set -e stops here if the lookup fails.
+FOUND="$($TOOL find-feature --tag "$TAG" --ticket "$TICKET")"
+SHAS=()
+while IFS= read -r line; do [ -n "$line" ] && SHAS+=("$line"); done <<< "$FOUND"
+[ "${#SHAS[@]}" -gt 0 ] || { echo "::error::No commits found for $TICKET in $TAG"; exit 1; }
 echo "Commits to revert for $TICKET (newest first): ${SHAS[*]}"
 
 REL="release/$NEXT"

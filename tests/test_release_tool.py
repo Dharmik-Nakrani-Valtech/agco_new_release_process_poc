@@ -127,6 +127,22 @@ class FeatureInventoryTest(RepoTest):
         self.assertNotIn("EDH-131", [f["ticket"] for f in m["features"]])
         self.assertEqual(m["reverted"][0]["ticket"], "EDH-131")
 
+    def _readd_later(self, subject_template):
+        self.build_release()
+        sh("git", "tag", "-a", "v2026.12.1", "-m", "r", cwd=self.dir)
+        sh("git", "revert", "--no-edit", self.b, cwd=self.dir)
+        revert_sha = sh("git", "rev-parse", "HEAD", cwd=self.dir)
+        sh("git", "tag", "-a", "v2026.12.2", "-m", "r", cwd=self.dir)
+        self.commit("b.txt", "b", subject_template, body=f"This reverts commit {revert_sha}.")
+        sh("git", "tag", "-a", "v2026.12.3", "-m", "r", cwd=self.dir)
+        m = json.loads(self.run_tool("manifest", "--tag", "v2026.12.3")[1])
+        self.assertEqual([r["ticket"] for r in m["restored"]], ["EDH-131"])
+
+    def test_readd_later_old_git_style(self):  # git < 2.43, e.g. Apple git 2.39
+        self._readd_later('Revert "Revert "EDH-131: sales summary (#418)" (#430)"')
+
+    def test_readd_later_new_git_style(self):  # git >= 2.43
+        self._readd_later('Reapply "EDH-131: sales summary (#418)"')
 
 if __name__ == "__main__":
     unittest.main()
