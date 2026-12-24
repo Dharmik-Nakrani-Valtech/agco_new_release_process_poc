@@ -1,4 +1,4 @@
-# Tag-Based Release Management with Feature Rollback – Demo
+# Tag-Based Release Management with Feature Rollback
 
 Demo implementation of the process in *AGCO EDH – Tag-Based Release Management with
 Feature-Level Rollback*: GitHub Actions + Databricks Asset Bundles.
